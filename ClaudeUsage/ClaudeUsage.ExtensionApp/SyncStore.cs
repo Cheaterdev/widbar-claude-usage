@@ -23,8 +23,6 @@ public sealed record Bucket(DateTime StartUtc, string Model, Totals Totals, int 
 //   n  = number of messages (optional)
 public static class SyncStore
 {
-    private const string Prefix = "usage-";
-
     private sealed class FileDto
     {
         [JsonPropertyName("version")] public int Version { get; set; } = 1;
@@ -54,7 +52,7 @@ public static class SyncStore
         }
     }
 
-    private static string OwnFile(string folder) => Path.Combine(folder, $"{Prefix}{MachineId}.json");
+    private static string OwnFile(IUsageProvider provider, string folder) => Path.Combine(folder, $"{provider.SyncPrefix}{MachineId}.json");
 
     private static string _lastWritten = "";
 
@@ -77,7 +75,7 @@ public static class SyncStore
     }
 
     // Writes this computer's usage. Skipped when nothing changed since the last write.
-    public static void Write(string folder, IReadOnlyList<Bucket> buckets)
+    public static void Write(IUsageProvider provider, string folder, IReadOnlyList<Bucket> buckets)
     {
         try
         {
@@ -94,10 +92,10 @@ public static class SyncStore
                 }).ToList(),
             };
             // Compare without the timestamp so an idle computer does not rewrite the file.
-            var signature = JsonSerializer.Serialize(dto.Buckets);
-            if (signature == _lastWritten && File.Exists(OwnFile(folder))) return;
+            var path = OwnFile(provider, folder);
+            var signature = path + JsonSerializer.Serialize(dto.Buckets);
+            if (signature == _lastWritten && File.Exists(path)) return;
 
-            var path = OwnFile(folder);
             var tmp = path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(dto));
             File.Move(tmp, path, overwrite: true);
@@ -107,14 +105,14 @@ public static class SyncStore
     }
 
     // Reads every other computer's file. The own file is skipped (it is rebuilt from the logs).
-    public static List<Bucket> ReadOthers(string folder, DateTime cutoffUtc)
+    public static List<Bucket> ReadOthers(IUsageProvider provider, string folder, DateTime cutoffUtc)
     {
         var result = new List<Bucket>();
         try
         {
             if (!Directory.Exists(folder)) return result;
-            var own = Path.GetFileName(OwnFile(folder));
-            foreach (var file in Directory.EnumerateFiles(folder, Prefix + "*.json"))
+            var own = Path.GetFileName(OwnFile(provider, folder));
+            foreach (var file in Directory.EnumerateFiles(folder, provider.SyncPrefix + "*.json"))
             {
                 if (string.Equals(Path.GetFileName(file), own, StringComparison.OrdinalIgnoreCase)) continue;
                 try
@@ -122,12 +120,12 @@ public static class SyncStore
                     using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     var dto = JsonSerializer.Deserialize<FileDto>(fs);
                     if (dto is null || dto.Version != 1) continue;
-                    var source = string.IsNullOrWhiteSpace(dto.Machine) ? Path.GetFileNameWithoutExtension(file)[Prefix.Length..] : dto.Machine.Trim();
+                    var source = string.IsNullOrWhiteSpace(dto.Machine) ? Path.GetFileNameWithoutExtension(file)[provider.SyncPrefix.Length..] : dto.Machine.Trim();
                     foreach (var b in dto.Buckets)
                     {
                         var start = b.T.Kind == DateTimeKind.Utc ? b.T : b.T.ToUniversalTime();
                         if (start < cutoffUtc) continue;
-                        var cost = b.C ?? Pricing.Cost(b.M, b.I, b.O, b.Cw, 0, b.Cr);
+                        var cost = b.C ?? provider.Cost(b.M, b.I, b.O, b.Cw, b.Cr);
                         result.Add(new Bucket(start, b.M, new Totals(b.I, b.O, b.Cw, b.Cr, cost), b.N ?? 0, source));
                     }
                 }

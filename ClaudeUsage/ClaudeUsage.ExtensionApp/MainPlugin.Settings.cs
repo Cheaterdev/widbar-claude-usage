@@ -221,6 +221,7 @@ public sealed partial class MainPlugin
     private UIElement? BuildSettings(IWidgetSettingsContext context)
     {
         var draft = Settings.FromJson(context.SettingsJson);
+        var provider = Providers.Get(draft.Provider);
 
         // ---- live preview card ----
         var previewHost = new Border
@@ -307,8 +308,16 @@ public sealed partial class MainPlugin
         var page = new StackPanel { Spacing = 6, Padding = new Thickness(24, 12, 24, 24) };
         page.Children.Add(previewCard);
 
+        // ---- AI service ----
+        page.Children.Add(Section(L("AI service"), L("Which AI the widget shows usage for.")));
+        var service = new ComboBox { MinWidth = 200 };
+        foreach (var pr in Providers.All) service.Items.Add($"{pr.Name} ({pr.ToolName})");
+        service.SelectedIndex = Array.IndexOf(Providers.All, provider);
+        page.Children.Add(Row("\uE950", L("Service"), L("Read usage and limits from this AI tool on this computer."), service));
+
         // ---- Account ----
-        page.Children.Add(Section(L("Plan limits"), L("Sign in with Claude Code to show your real 5-hour and weekly limits.")));
+        var accountSection = Section(L("Plan limits"), L("Sign in with Claude Code to show your real 5-hour and weekly limits."));
+        page.Children.Add(accountSection);
         var signIn = new Button { MinWidth = 110 };
         var accountRow = Row("", L("Claude account"), "", signIn, out var status);
         async void UpdateAccount()
@@ -343,7 +352,8 @@ public sealed partial class MainPlugin
             UpdateAccount();
             RefreshPreview();
         };
-        UpdateAccount();
+        accountSection.Visibility = accountRow.Visibility = provider.CanSignIn ? Visibility.Visible : Visibility.Collapsed;
+        if (provider.CanSignIn) UpdateAccount();
         page.Children.Add(accountRow);
 
         // ---- Taskbar view ----
@@ -366,7 +376,7 @@ public sealed partial class MainPlugin
         page.Children.Add(Row("", L("Pace"), L("Show whether you are ahead of, on, or behind pace for the window."),
             Toggle(draft.ShowPace, v => draft.ShowPace = v)));
         page.Children.Add(Row("", L("Hide footer"),
-            L("Hide the notes at the bottom of the flyout. By hiding them you confirm that you know this is an unofficial widget, not affiliated with Anthropic, and that costs are estimates, not your bill."),
+            L("Hide the notes at the bottom of the flyout. By hiding them you confirm that you know this is an unofficial widget, not affiliated with Anthropic or OpenAI, and that costs are estimates, not your bill."),
             Toggle(draft.HideFooter, v => draft.HideFooter = v)));
 
         // ---- Colours ----
@@ -391,8 +401,22 @@ public sealed partial class MainPlugin
         page.Children.Add(Row("", L("Refresh every"), L("Plan limits are asked for at most every 5 minutes."), refresh));
         page.Children.Add(Row("", L("Count cache reads"), L("Include cached input in token totals. Cache reads are cheap, so they are off by default."),
             Toggle(draft.IncludeCacheReads, v => draft.IncludeCacheReads = v)));
-        page.Children.Add(Row("", L("Claude data folder"), L("Claude Code's session logs. Leave empty for the default."),
-            FolderBox(draft.DataFolder, UsageReader.DefaultRoot, v => { draft.DataFolder = v; Changed(); })));
+        Border DataFolder(IUsageProvider pr) => Row("", L("{0} data folder", pr.Name), L("{0}'s session logs. Leave empty for the default.", pr.ToolName),
+            FolderBox(draft.FolderFor(pr.Id), pr.DefaultRoot, v => { draft.SetFolder(pr.Id, v); Changed(); }));
+        var folderIndex = page.Children.Count;
+        page.Children.Add(DataFolder(provider));
+        service.SelectionChanged += async (_, _) =>
+        {
+            if (service.SelectedIndex < 0 || Providers.All[service.SelectedIndex] == provider) return;
+            provider = Providers.All[service.SelectedIndex];
+            draft.Provider = provider.Id;
+            accountSection.Visibility = accountRow.Visibility = provider.CanSignIn ? Visibility.Visible : Visibility.Collapsed;
+            page.Children[folderIndex] = DataFolder(provider);
+            Changed();
+            await _refresh;
+            if (provider.CanSignIn) UpdateAccount();
+            RefreshPreview();
+        };
         page.Children.Add(Row("", L("Shared folder"), L("Combine usage from several computers. Point each one at the same synced folder."),
             FolderBox(draft.SyncFolder, L("Not shared"), v => { draft.SyncFolder = v; Changed(); })));
         if (!string.IsNullOrWhiteSpace(draft.SyncFolder) && SyncStore.Offline)
@@ -428,8 +452,8 @@ public sealed partial class MainPlugin
         page.Children.Add(Section(L("Disclaimer and privacy"), ""));
         foreach (var para in new[]
         {
-            L("Claude Usage is an unofficial, independent project. It is not made, endorsed or supported by Anthropic. \"Claude\" and \"Claude Code\" are trademarks of Anthropic, PBC, used here only to say what this widget works with."),
-            L("Privacy: your usage is read from files on this computer. To show your real limits, your Claude Code sign-in token is sent only to Anthropic (api.anthropic.com); it is never stored, logged or shown. The optional shared folder holds only token counts per model and time, never your prompts or code. There is no analytics or telemetry."),
+            L("Claude Usage is an unofficial, independent project. It is not made, endorsed or supported by Anthropic or OpenAI. \"Claude\" and \"Claude Code\" are trademarks of Anthropic, PBC, used here only to say what this widget works with."),
+            L("Privacy: your usage is read from files on this computer. To show your real limits, your Claude Code sign-in token is sent only to Anthropic (api.anthropic.com); it is never stored, logged or shown. For OpenAI, limits are read from local Codex logs and public prices are downloaded from GitHub. The optional shared folder holds only token counts per model and time, never your prompts or code. There is no analytics or telemetry."),
             L("Provided as is, without warranty. It relies on a Claude endpoint that is not officially documented and may change. Costs are estimates, not your bill."),
         })
             page.Children.Add(new TextBlock { Text = para, FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6) });
